@@ -2,240 +2,181 @@ package com.example.flappybird;
 
 import android.content.Context;
 import android.graphics.*;
-import android.view.MotionEvent;
 import android.view.View;
-
 import java.util.ArrayList;
 import java.util.Random;
 
 public class GameView extends View {
 
-    Bitmap background;
-    Bitmap[] birds;
-    Bitmap topPipe, bottomPipe;
-
-    int birdX, birdY;
-    int velocity = 0;
-    int gravity = 1;
-
-    int frame = 0;
+    Bitmap background, topPipe, bottomPipe, birdImg;
+    int pipeGap = 420;
+    int distanceBetweenPipes = 1300; // Tăng thêm một chút để AI dễ xử lý
+    int pipeVelocity = 16;
+    int gravity = 2;
 
     ArrayList<Integer> pipeX = new ArrayList<>();
     ArrayList<Integer> pipeY = new ArrayList<>();
+    private ArrayList<Bird> birdList = new ArrayList<>();
+    private final int POPULATION_SIZE = 50;
+    private int generation = 1;
+    private int score = 0;
 
-    int pipeGap = 990;
-    int pipeVelocity = 8;
-
-    Random random;
-    Paint paint;
-
+    Random random = new Random();
+    Paint paint = new Paint();
     int screenWidth, screenHeight;
-
-    boolean gameOver = false;
-    boolean gameStarted = true; // 👉 auto start luôn
-
-    int score = 0;
-    boolean[] passedPipe = new boolean[3];
-
-    // 👉 AI bật/tắt
-    boolean aiEnabled = true;
 
     public GameView(Context context) {
         super(context);
-
         background = BitmapFactory.decodeResource(getResources(), R.drawable.background);
-
-        birds = new Bitmap[4];
-        birds[0] = BitmapFactory.decodeResource(getResources(), R.drawable.anhnun);
-        birds[1] = BitmapFactory.decodeResource(getResources(), R.drawable.anhnun);
-        birds[2] = BitmapFactory.decodeResource(getResources(), R.drawable.anhnun);
-        birds[3] = BitmapFactory.decodeResource(getResources(), R.drawable.anhnun);
+        birdImg = BitmapFactory.decodeResource(getResources(), R.drawable.anhnun);
+        birdImg = Bitmap.createScaledBitmap(birdImg, 120, 90, false);
 
         topPipe = BitmapFactory.decodeResource(getResources(), R.drawable.toppipe);
         bottomPipe = BitmapFactory.decodeResource(getResources(), R.drawable.bottompipe);
+        topPipe = Bitmap.createScaledBitmap(topPipe, 200, 1500, false);
+        bottomPipe = Bitmap.createScaledBitmap(bottomPipe, 200, 1500, false);
 
-        // Scale
-        for (int i = 0; i < 4; i++) {
-            birds[i] = Bitmap.createScaledBitmap(birds[i], 170, 160, false);
+        resetGeneration();
+    }
+
+    private void resetGeneration() {
+        birdList.clear();
+        for (int i = 0; i < POPULATION_SIZE; i++) {
+            birdList.add(new Bird(200, 600));
+        }
+        pipeX.clear();
+        pipeY.clear();
+        for (int i = 0; i < 3; i++) {
+            pipeX.add(1200 + i * distanceBetweenPipes);
+            pipeY.add(random.nextInt(500) + 150);
+        }
+        score = 0;
+    }
+
+    private void updateGameLogic() {
+        boolean allDead = true;
+        int closestIdx = getClosestPipeIdx(birdList.get(0));
+
+        for (Bird bird : birdList) {
+            if (!bird.isDead) {
+                allDead = false;
+
+                // CHUẨN HÓA INPUT
+                double distToPipe = (pipeX.get(closestIdx) - bird.x) / 1000.0;
+                double gapCenter = pipeY.get(closestIdx) + (pipeGap / 2.0);
+                double yDiff = (gapCenter - bird.y) / 1000.0;
+                double vel = bird.velocity / 20.0;
+
+                if (bird.brain.predict(distToPipe, yDiff, vel)) {
+                    bird.jump();
+                }
+
+                bird.update(gravity);
+
+                // KIỂM TRA VA CHẠM VÀ TRỪNG PHẠT
+                if (checkCollision(bird)) {
+                    bird.isDead = true;
+                } else if (bird.y <= 0 || bird.y >= screenHeight) {
+                    bird.isDead = true;
+                    bird.fitness -= 200; // Phạt nặng nếu đâm trần/đất để tránh học vẹt bay sát mép
+                }
+            }
         }
 
-        topPipe = Bitmap.createScaledBitmap(topPipe, 200, 800, false);
-        bottomPipe = Bitmap.createScaledBitmap(bottomPipe, 200, 800, false);
+        if (allDead) {
+            evolve();
+            resetGeneration();
+            generation++;
+        }
 
-        random = new Random();
-        paint = new Paint();
+        for (int i = 0; i < pipeX.size(); i++) {
+            pipeX.set(i, pipeX.get(i) - pipeVelocity);
 
-        for (int i = 0; i < 3; i++) {
-            pipeX.add(1500 + i * 800);
-            pipeY.add(random.nextInt(500) + 200);
-            passedPipe[i] = false;
+            if (pipeX.get(i) + 200 < 200 && pipeX.get(i) + 200 > 200 - pipeVelocity) {
+                score++;
+                for (Bird b : birdList) {
+                    if (!b.isDead) b.fitness += 2000; // Thưởng lớn hơn để kích thích học tập
+                }
+            }
+
+            if (pipeX.get(i) < -200) {
+                pipeX.set(i, screenWidth + 500);
+                pipeY.set(i, random.nextInt(500) + 150);
+            }
         }
     }
 
     @Override
     protected void onDraw(Canvas canvas) {
         super.onDraw(canvas);
-
         screenWidth = canvas.getWidth();
         screenHeight = canvas.getHeight();
 
-        Bitmap scaledBg = Bitmap.createScaledBitmap(background, screenWidth, screenHeight, false);
-        canvas.drawBitmap(scaledBg, 0, 0, null);
-
-        // init bird
-        if (birdY == 0) {
-            birdX = screenWidth / 4;
-            birdY = screenHeight / 2;
+        for (int i = 0; i < 5; i++) {
+            updateGameLogic();
         }
 
-        // 👉 GAME LOGIC
-        if (!gameOver) {
+        canvas.drawBitmap(Bitmap.createScaledBitmap(background, screenWidth, screenHeight, false), 0, 0, null);
 
-            // 👉 AI điều khiển
-            if (aiEnabled) {
-                updateAI();
+        for (Bird bird : birdList) {
+            if (!bird.isDead) {
+                canvas.drawBitmap(birdImg, bird.x, bird.y, paint);
+                paint.setColor(Color.RED);
+                paint.setStrokeWidth(3);
+                int idx = getClosestPipeIdx(bird);
+                canvas.drawLine(bird.x + 60, bird.y + 45, pipeX.get(idx), pipeY.get(idx) + pipeGap / 2, paint);
             }
-
-            velocity += gravity;
-            birdY += velocity;
-
-            if (velocity > 20) velocity = 20;
         }
 
-        // draw bird
-        canvas.drawBitmap(birds[frame], birdX, birdY, paint);
-        frame = (frame + 1) % 4;
-
-        // pipes
         for (int i = 0; i < pipeX.size(); i++) {
-
-            if (!gameOver) {
-                pipeX.set(i, pipeX.get(i) - pipeVelocity);
-            }
-
-            canvas.drawBitmap(topPipe,
-                    pipeX.get(i),
-                    pipeY.get(i) - topPipe.getHeight(),
-                    paint);
-
-            canvas.drawBitmap(bottomPipe,
-                    pipeX.get(i),
-                    pipeY.get(i) + pipeGap,
-                    paint);
-
-            // reset pipe
-            if (pipeX.get(i) < -topPipe.getWidth()) {
-                pipeX.set(i, screenWidth + 500);
-                pipeY.set(i, random.nextInt(500) + 200);
-                passedPipe[i] = false;
-            }
-
-            // score
-            if (!passedPipe[i] && pipeX.get(i) < birdX) {
-                score++;
-                passedPipe[i] = true;
-            }
-
-            // collision
-            Rect birdRect = new Rect(
-                    birdX,
-                    birdY,
-                    birdX + birds[0].getWidth(),
-                    birdY + birds[0].getHeight()
-            );
-
-            Rect topRect = new Rect(
-                    pipeX.get(i),
-                    pipeY.get(i) - topPipe.getHeight(),
-                    pipeX.get(i) + topPipe.getWidth(),
-                    pipeY.get(i)
-            );
-
-            Rect bottomRect = new Rect(
-                    pipeX.get(i),
-                    pipeY.get(i) + pipeGap,
-                    pipeX.get(i) + bottomPipe.getWidth(),
-                    pipeY.get(i) + pipeGap + bottomPipe.getHeight()
-            );
-
-            if (Rect.intersects(birdRect, topRect) ||
-                    Rect.intersects(birdRect, bottomRect)) {
-                gameOver = true;
-            }
+            canvas.drawBitmap(topPipe, pipeX.get(i), pipeY.get(i) - topPipe.getHeight(), paint);
+            canvas.drawBitmap(bottomPipe, pipeX.get(i), pipeY.get(i) + pipeGap, paint);
         }
 
-        // limit
-        if (birdY < 0) birdY = 0;
-
-        if (birdY > screenHeight - birds[0].getHeight()) {
-            gameOver = true;
-        }
-
-        // score
-        paint.setTextSize(80);
         paint.setColor(Color.WHITE);
-        canvas.drawText("Score: " + score, 50, 100, paint);
-
-        // game over
-        if (gameOver) {
-            paint.setTextSize(100);
-            canvas.drawText("AI LOST 😅", 100, screenHeight / 2, paint);
-        }
+        paint.setTextSize(60);
+        paint.setFakeBoldText(true);
+        canvas.drawText("GEN: " + generation + " (TURBO)", 50, 100, paint);
+        canvas.drawText("SCORE: " + score, 50, 170, paint);
 
         invalidate();
     }
 
-    // 🧠 AI FUNCTION
-    private void updateAI() {
-
-        int closestPipe = 0;
-        int minDistance = Integer.MAX_VALUE;
-
+    private int getClosestPipeIdx(Bird b) {
         for (int i = 0; i < pipeX.size(); i++) {
-            int distance = pipeX.get(i) - birdX;
-
-            if (distance > 0 && distance < minDistance) {
-                minDistance = distance;
-                closestPipe = i;
-            }
+            if (pipeX.get(i) + 200 > b.x) return i;
         }
-
-        int pipeCenter = pipeY.get(closestPipe) + pipeGap / 2;
-
-        // 🔥 DỰ ĐOÁN vị trí tương lai của chim
-        int futureBirdY = birdY + velocity * 10;
-
-        // 🔥 buffer tránh mép ống
-        int safeMargin = 100;
-
-        // 👉 nếu sắp rơi xuống dưới khe → nhảy sớm
-        if (futureBirdY > pipeCenter + safeMargin) {
-            velocity = -20;
-        }
-
-        // 👉 nếu quá cao → không nhảy
+        return 0;
     }
 
-    @Override
-    public boolean onTouchEvent(MotionEvent event) {
-        // 👉 tắt điều khiển tay khi dùng AI
-        if (aiEnabled) return true;
+    private boolean checkCollision(Bird b) {
+        int idx = getClosestPipeIdx(b);
+        // Hitbox của chim (thu nhỏ lại một chút để AI dễ thở hơn lúc đầu)
+        Rect birdRect = new Rect(b.x + 25, b.y + 25, b.x + 95, b.y + 65);
+        Rect topRect = new Rect(pipeX.get(idx), 0, pipeX.get(idx) + 200, pipeY.get(idx));
+        Rect bottomRect = new Rect(pipeX.get(idx), pipeY.get(idx) + pipeGap, pipeX.get(idx) + 200, screenHeight);
 
-        if (gameOver) {
-            gameOver = false;
-            velocity = 0;
-            score = 0;
-            birdY = screenHeight / 2;
+        return Rect.intersects(birdRect, topRect) || Rect.intersects(birdRect, bottomRect);
+    }
 
-            for (int i = 0; i < 3; i++) {
-                pipeX.set(i, 1500 + i * 800);
-                pipeY.set(i, random.nextInt(500) + 200);
-                passedPipe[i] = false;
-            }
-        } else {
-            velocity = -20;
+    private void evolve() {
+        Bird bestBird = birdList.get(0);
+        for (Bird b : birdList) {
+            if (b.fitness > bestBird.fitness) bestBird = b;
         }
 
-        return true;
+        for (Bird b : birdList) {
+            if (b != bestBird) {
+                b.brain.weights1 = deepCopy(bestBird.brain.weights1);
+                b.brain.weights2 = deepCopy(bestBird.brain.weights2);
+                b.brain.mutate(); // Đảm bảo hàm mutate() trong NeuralNetwork đủ mạnh
+            }
+        }
+    }
+
+    private double[][] deepCopy(double[][] original) {
+        double[][] res = new double[original.length][original[0].length];
+        for(int i=0; i<original.length; i++) System.arraycopy(original[i], 0, res[i], 0, original[i].length);
+        return res;
     }
 }
